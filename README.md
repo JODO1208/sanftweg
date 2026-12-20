@@ -20,7 +20,8 @@ wenn dafür der große Anstieg wegfällt – aber nicht 30 km Umweg für 50 Hm.�
    - Valhalla (FOSSGIS) mit `use_hills` von 1 (Berge egal) bis 0 (maximal flach) und
      unterschiedlicher Straßenvorliebe,
    - eine **Umgehungssuche**, die die größten Anstiege der direkten Route erkennt und
-     gezielt links und rechts daran vorbei routet,
+     gezielt links und rechts daran vorbei routet (in mehreren Abständen),
+   - **Korridore** links und rechts der Luftlinie, die ganz andere Täler finden,
    - optional BRouter mit verschiedenen `uphillcost`-Werten.
 2. **Einheitliche Bewertung.** Jede Variante wird mit demselben Höhenmodell neu
    ausgewertet (Glättung über 150 m, Hysterese 3 m). Ermittelt werden Höhenmeter,
@@ -43,6 +44,14 @@ wenn dafür der große Anstieg wegfällt – aber nicht 30 km Umweg für 50 Hm.�
    der Lösungsraum zusätzlich begrenzen. Liegt das Limit zwischen zwei bekannten
    Varianten, rechnet die App per **Bisektion** über `use_hills` gezielt Zwischenvarianten
    nach.
+
+6. **Nachoptimierung bei jeder Regleränderung.** Die Regler wählen nicht nur aus, sie lösen
+   echtes Neurouting aus: Um die gerade gewählte Route werden ihre größten verbliebenen
+   Anstiege in neuen Abständen umfahren (bisherige Umgehungen bleiben erhalten). Das
+   wirkt wie eine lokale Suche und ist auf 24 Zusatzanfragen je Start/Ziel begrenzt.
+
+Eine **Leiste unter dem Regler** zeigt, in welchem Reglerbereich welche Route gewinnt und
+wo der Regler tatsächlich umschaltet; ein Klick springt in den Bereich.
 
 Das Abwägungs-Diagramm zeigt alle Varianten (x: Distanz, y: Höhenmeter), die Pareto-Front
 und die Linie gleicher Bewertung, auf der die Empfehlung liegt. Jede Variante lässt sich per
@@ -103,7 +112,7 @@ automatisch.
 
 - Der öffentliche BRouter-Server bricht lange Routen bei hoher Last ab
   („thread-priority-watchdog“). Deshalb ist BRouter optional; Valhalla ist der Standard.
-- Die Umgehungssuche läuft derzeit nur für Routen ohne Zwischenziele.
+- Korridore werden nur für Routen ohne Zwischenziele erzeugt.
 - Höhendaten stammen aus den DEMs der Routing-Server (SRTM-basiert, ~30–90 m Raster).
   Höhenmeter können daher um einige Prozent von anderen Apps abweichen.
 - Ideen: Rundtouren, Turn-by-Turn-Navigation, GPX-Import, eigene Profile.

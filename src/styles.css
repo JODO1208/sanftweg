@@ -827,3 +827,36 @@ input[type='range'] {
     display: none;
   }
 }
+
+.refining {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.bstrip-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  gap: 2px;
+  margin: 2px 0 4px;
+}
+.bstrip-seg {
+  border: 0;
+  padding: 0;
+  min-width: 4px;
+  cursor: pointer;
+  opacity: 0.55;
+}
+.bstrip-seg.on {
+  opacity: 1;
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.bstrip .explain {
+  margin: 0 0 6px;
+}

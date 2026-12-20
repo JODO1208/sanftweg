@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { detourPoints, findClimbs } from './detours';
+import { corridorPoints, detourPoints, findClimbs, orderAlongRoute, viaKey } from './detours';
 import { ascentDescent, analyzeElevation, buildProfile, movingAverage } from './elevation';
 import { cumulative, decodePolyline, encodePolyline, fillGaps, haversine, pointAtDistance } from './geo';
 import { escapeXml, gpxFilename, toGpx } from './gpx';
-import { balanceToWeight, dedupe, paretoFront, refineUseHills, selectRoute } from './optimize';
+import { balanceSegments, balanceToWeight, dedupe, paretoFront, refineUseHills, selectRoute } from './optimize';
 import { BIKES, estimateDuration, speedFor } from './timeModel';
 import { parseTagString, surfaceFromOsm, wayTypeFromOsm } from './wayTypes';
 import { decodeState, encodeState } from '../state/urlState';
@@ -297,5 +297,44 @@ describe('Umgehungssuche', () => {
     expect(left.lon).toBeLessThan(mid.lon);
     expect(right.lon).toBeGreaterThan(mid.lon);
     expect(haversine(left, mid)).toBeCloseTo(4000, -1);
+  });
+});
+
+describe('Regler-Abschnitte', () => {
+  it('zeigt, wo der Regler die Route wechselt', () => {
+    const routes = [cand('r1', 100, 1000), cand('r2', 104, 700), cand('r3', 110, 600), cand('r4', 130, 550)];
+    const segs = balanceSegments(routes, PREFS);
+    expect(segs[0].route.id).toBe('r1');
+    expect(segs[0].from).toBe(0);
+    expect(segs[segs.length - 1].route.id).toBe('r4');
+    expect(segs[segs.length - 1].to).toBe(100);
+    expect(segs.length).toBeGreaterThanOrEqual(3);
+    // lückenlos
+    segs.slice(1).forEach((s, i) => expect(s.from).toBe(segs[i].to + 1));
+  });
+});
+
+describe('Korridore und Durchgangspunkte', () => {
+  const t = track(10000, () => 0, 50);
+
+  it('Korridorpunkte liegen beidseits der Luftlinie', () => {
+    const c = corridorPoints(t[0], t[t.length - 1], [0.2]);
+    expect(c).toHaveLength(2);
+    expect(haversine(c[0].via, c[1].via)).toBeCloseTo(4000, -2);
+    expect(c[0].label).toMatch(/links/);
+  });
+
+  it('ordnet Durchgangspunkte entlang der Route ein, Start/Ziel bleiben fest', () => {
+    const a = t[0];
+    const z = t[t.length - 1];
+    const late = { lat: t[150].lat, lon: 9.2 };
+    const early = { lat: t[20].lat, lon: 9.15 };
+    const out = orderAlongRoute(t, [a, z], [late, early]);
+    expect(out).toEqual([a, early, late, z]);
+  });
+
+  it('viaKey fasst nahe Punkte zusammen', () => {
+    expect(viaKey({ lat: 48.8001, lon: 9.1701 })).toBe(viaKey({ lat: 48.8003, lon: 9.1703 }));
+    expect(viaKey({ lat: 48.8, lon: 9.17 })).not.toBe(viaKey({ lat: 48.82, lon: 9.17 }));
   });
 });

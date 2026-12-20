@@ -7,6 +7,7 @@ import type { LatLon, OptimizePrefs, RouteCandidate, Rider, Sport, Waypoint } fr
 import { num0, num1 } from '../core/format';
 import { SearchField } from './SearchField';
 import { TradeoffChart } from './TradeoffChart';
+import { BalanceStrip } from './BalanceStrip';
 import { AlternativesList } from './AlternativesList';
 import { Logo, SportIcon } from './Icons';
 
@@ -27,6 +28,7 @@ interface Props {
   onSelect: (id: string) => void;
   manual: boolean;
   progress: Progress | null;
+  refining: string | null;
   warnings: string[];
   error: string | null;
 }
@@ -143,6 +145,9 @@ export function Sidebar(p: Props) {
           aria-label="Abwägung kürzeste gegen flachste Route"
           className="balance"
         />
+        {p.candidates.length > 1 && (
+          <BalanceStrip routes={p.candidates} prefs={prefs} onPick={(b) => set('balance', b)} />
+        )}
         <p className="explain">
           {prefs.balance === 0 ? (
             <>Höhenmeter spielen keine Rolle – kürzeste Variante.</>
@@ -249,6 +254,11 @@ export function Sidebar(p: Props) {
               <span>
                 {p.progress.done}/{p.progress.total} · {p.progress.label}
               </span>
+            </div>
+          )}
+          {!p.progress && p.refining && (
+            <div className="refining" aria-live="polite">
+              <span className="spinner small" /> Optimiere weiter um die gewählte Route: {p.refining}
             </div>
           )}
           {p.error && <p className="error">{p.error}</p>}

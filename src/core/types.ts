@@ -43,6 +43,8 @@ export interface RouteCandidate {
   surfaces?: Breakdown;
   /** Valhalla-Parameter use_hills (für die Bisektion auf ein Hm-Limit). */
   useHills?: number;
+  /** Durchgangspunkte, über die diese Variante erzwungen wurde (Umgehungen/Korridore). */
+  vias?: LatLon[];
   /** Valhalla-Shape für spätere Attribut-Abfragen. */
   encodedShape?: string;
 }

@@ -139,3 +139,23 @@ export function refineUseHills(
   }
   return null;
 }
+
+export interface BalanceSegment {
+  from: number;
+  to: number;
+  route: RouteCandidate;
+}
+
+/** Für jede Reglerstellung 0…100: welche Route würde gewählt? */
+export function balanceSegments(routes: RouteCandidate[], prefs: OptimizePrefs): BalanceSegment[] {
+  const segs: BalanceSegment[] = [];
+  for (let b = 0; b <= 100; b++) {
+    const best = selectRoute(routes, { ...prefs, balance: b }).best;
+    if (!best) continue;
+    const last = segs[segs.length - 1];
+    if (last && last.route.id === best.id) last.to = b;
+    else segs.push({ from: b, to: b, route: best });
+  }
+  return segs;
+}
+

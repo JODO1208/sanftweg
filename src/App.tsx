@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { planRoutes, refineForBudget } from './api/planner';
+import { planRoutes, refineAround, refineForBudget } from './api/planner';
 import { reverseGeocode } from './api/photon';
 import { valhallaWayInfo } from './api/valhalla';
 import { analyzeElevation } from './core/elevation';
@@ -19,6 +19,9 @@ const DEFAULTS = {
   prefs: { balance: 50, maxAscent: null, maxDetourPct: 15, steepThreshold: 8, avoidSteep: true } as OptimizePrefs,
 };
 
+/** Max. zusätzliche Anfragen für die Nachoptimierung je Start/Ziel. */
+const REFINE_BUDGET = 24;
+
 export interface Progress {
   done: number;
   total: number;
@@ -37,6 +40,7 @@ export default function App() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [refining, setRefining] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 820);
   const abortRef = useRef<AbortController | null>(null);
   const wayInfoRequested = useRef(new Set<string>());
@@ -114,28 +118,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeKey]);
 
-  // Hm-Limit geändert → nach Abschluss gezielt 1–2 Zwischenvarianten nachrechnen
   const computing = progress !== null;
-  useEffect(() => {
-    if (computing || prefs.maxAscent == null || raw.length < 2 || locations.length < 2) return;
-    const ctrl = new AbortController();
-    const t = setTimeout(() => {
-      refineForBudget(
-        { locations, rider, prefs },
-        raw,
-        {
-          onCandidate: (c) => setRaw((r) => [...r, c]),
-          onProgress: () => undefined,
-        },
-        ctrl.signal,
-      ).catch(() => undefined);
-    }, 900);
-    return () => {
-      clearTimeout(t);
-      ctrl.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs.maxAscent, computing]);
 
   // Steil-Schwelle und Fitness lokal nachrechnen – kein neuer Server-Aufruf
   const candidates = useMemo(
@@ -150,6 +133,54 @@ export default function App() {
   const unique = useMemo(() => dedupe(candidates), [candidates]);
   const selection = useMemo(() => selectRoute(unique, prefs), [unique, prefs]);
   const active = unique.find((c) => c.id === manualId) ?? selection.best;
+
+  /*
+   * Nachoptimierung: Nach jeder Regleränderung (und wenn eine neue Route zur
+   * Empfehlung wird) wird echt neu geroutet – Hm-Limit per Bisektion treffen
+   * und die größten Anstiege der gewählten Route in neuen Abständen umfahren.
+   * Begrenzt auf REFINE_BUDGET Anfragen je Start/Ziel (Fair Use).
+   */
+  const triedVias = useRef(new Set<string>());
+  const refineUsed = useRef(0);
+  useEffect(() => {
+    triedVias.current = new Set();
+    refineUsed.current = 0;
+  }, [routeKey]);
+  const prefsKey = JSON.stringify(prefs);
+  const bestId = selection.best?.id;
+  useEffect(() => {
+    if (computing || !selection.best || raw.length < 2 || locations.length < 2) return;
+    if (refineUsed.current >= REFINE_BUDGET) return;
+    const best = selection.best;
+    const ctrl = new AbortController();
+    const t = setTimeout(async () => {
+      const cb = {
+        onCandidate: (c: RouteCandidate) => setRaw((r) => [...r, c]),
+        onProgress: (_d: number, _t: number, label: string) => {
+          refineUsed.current++; // jede gestartete Anfrage zählt aufs Budget
+          setRefining(label);
+        },
+      };
+      try {
+        if (prefs.maxAscent != null && refineUsed.current < REFINE_BUDGET - 2)
+          await refineForBudget({ locations, rider, prefs }, raw, cb, ctrl.signal);
+        const left = Math.min(4, REFINE_BUDGET - refineUsed.current);
+        if (left > 0) {
+          await refineAround(best, { locations, rider, prefs }, triedVias.current, cb, ctrl.signal, left);
+        }
+      } catch {
+        /* abgebrochen */
+      } finally {
+        if (!ctrl.signal.aborted) setRefining(null);
+      }
+    }, 800);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+      setRefining(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefsKey, bestId, computing]);
 
   // Wegtypen/Beläge für die aktive Valhalla-Route nachladen
   useEffect(() => {
@@ -208,6 +239,7 @@ export default function App() {
         onSelect={(id) => setManualId(id === selection.best?.id ? null : id)}
         manual={manualId !== null}
         progress={progress}
+        refining={refining}
         warnings={warnings}
         error={error}
       />
@@ -225,6 +257,7 @@ export default function App() {
             )
           }
           onHoverD={setHoverD}
+          computing={computing}
           onSelectRoute={(id) => setManualId(id === selection.best?.id ? null : id)}
         />
         {active && (

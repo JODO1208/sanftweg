@@ -15,6 +15,8 @@ interface Props {
   onRemoveWaypoint: (id: string) => void;
   onHoverD: (d: number | null) => void;
   onSelectRoute: (id: string) => void;
+  /** true, solange Varianten berechnet werden – danach wird einmal neu eingepasst. */
+  computing: boolean;
 }
 
 const LAYERS = {
@@ -52,6 +54,7 @@ export function MapView(props: Props) {
   const wpLayer = useRef<L.LayerGroup | null>(null);
   const hoverMarker = useRef<L.CircleMarker | null>(null);
   const fittedFor = useRef<string>('');
+  const userMoved = useRef(false);
   const cb = useRef(props);
   cb.current = props;
 
@@ -61,6 +64,8 @@ export function MapView(props: Props) {
     L.control.zoom({ position: 'topright' }).addTo(m);
     L.control.layers(LAYERS, undefined, { position: 'topright' }).addTo(m);
     L.control.scale({ imperial: false, position: 'bottomright' }).addTo(m);
+    m.on('dragstart', () => (userMoved.current = true));
+    el.current.addEventListener('wheel', () => (userMoved.current = true), { passive: true });
     m.on('click', (e: L.LeafletMouseEvent) => cb.current.onMapClick({ lat: e.latlng.lat, lon: e.latlng.lng }));
     routeLayer.current = L.layerGroup().addTo(m);
     wpLayer.current = L.layerGroup().addTo(m);
@@ -73,7 +78,12 @@ export function MapView(props: Props) {
       interactive: false,
     });
     map.current = m;
+    if (import.meta.env.DEV) (window as unknown as { __map: L.Map }).__map = m;
+    // Größenänderungen des Containers (Fenster, Seitenleiste) an Leaflet melden
+    const ro = new ResizeObserver(() => m.invalidateSize());
+    ro.observe(el.current);
     return () => {
+      ro.disconnect();
       m.remove();
       map.current = null;
     };
@@ -131,15 +141,26 @@ export function MapView(props: Props) {
       hit.on('mouseout', () => cb.current.onHoverD(null));
       layer.addLayer(hit);
 
-      const key = props.waypoints.map((w) => (w.pos ? `${w.pos.lat},${w.pos.lon}` : '')).join('|');
+      // Einpassen: beim ersten Ergebnis und nochmals nach Abschluss der Berechnung
+      // (alle Varianten sichtbar), außer der Nutzer hat die Karte inzwischen bewegt.
+      const key =
+        props.waypoints.map((w) => (w.pos ? `${w.pos.lat},${w.pos.lon}` : '')).join('|') +
+        (props.computing ? '' : '#fertig');
       if (fittedFor.current !== key) {
+        const newPoints = !fittedFor.current.startsWith(key.replace('#fertig', ''));
+        if (newPoints) userMoved.current = false;
         fittedFor.current = key;
-        const h = m.getSize().y;
-        const bottom = Math.round(Math.min(300, h * (h < 500 ? 0.3 : 0.42)));
-        m.fitBounds(L.latLngBounds(ll), { paddingTopLeft: [30, 30], paddingBottomRight: [70, bottom] });
+        if (!userMoved.current) {
+          m.invalidateSize();
+          const bounds = L.latLngBounds(ll);
+          if (!props.computing) for (const r of props.routes) for (const p of r.points) bounds.extend([p.lat, p.lon]);
+          const h = m.getSize().y;
+          const bottom = Math.round(Math.min(300, h * (h < 500 ? 0.3 : 0.42)));
+          m.fitBounds(bounds, { paddingTopLeft: [30, 30], paddingBottomRight: [70, bottom], animate: false });
+        }
       }
     }
-  }, [props.routes, props.activeId, props.waypoints]);
+  }, [props.routes, props.activeId, props.waypoints, props.computing]);
 
   // Wegpunkte
   useEffect(() => {

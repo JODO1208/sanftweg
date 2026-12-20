@@ -1,5 +1,5 @@
 import { analyzeElevation } from '../core/elevation';
-import { detourPoints, findClimbs } from '../core/detours';
+import { corridorPoints, detourPoints, findClimbs, orderAlongRoute, viaKey } from '../core/detours';
 import { refineUseHills } from '../core/optimize';
 import { estimateDuration } from '../core/timeModel';
 import type { Breakdown, LatLon, OptimizePrefs, RouteCandidate, Rider, TrackPoint } from '../core/types';
@@ -27,7 +27,7 @@ export function makeCandidate(
   points: TrackPoint[],
   rider: Rider,
   steepThreshold: number,
-  extra: { wayTypes?: Breakdown; surfaces?: Breakdown; encodedShape?: string; useHills?: number } = {},
+  extra: { wayTypes?: Breakdown; surfaces?: Breakdown; encodedShape?: string; useHills?: number; vias?: LatLon[] } = {},
 ): RouteCandidate {
   const stats = analyzeElevation(points, steepThreshold);
   return {
@@ -53,8 +53,23 @@ const VALHALLA_SWEEP: { useHills: number; useRoads?: number; label: string }[] =
   { useHills: 0.5, useRoads: 0.05, label: 'Ruhige Wege, mäßig hügelscheu' },
 ];
 
-/** Wie viele der größten Anstiege links/rechts umgangen werden. */
+/** Wie viele der größten Anstiege links/rechts umgangen werden … */
 const DETOUR_CLIMBS = 2;
+/** … in welchen Abständen (Anteil der Routenlänge, begrenzt auf 2–15 km). */
+const DETOUR_OFFSETS = [0.05, 0.1];
+/** Seitliche Korridore (Anteil der Luftlinie), nur bei Start→Ziel ohne Zwischenziele. */
+const CORRIDORS = [0.12, 0.25];
+
+const offsetFor = (routeLen: number, f: number) => Math.min(15000, Math.max(2000, routeLen * f));
+
+/** Fügt Durchgangspunkte an der passenden Stelle zwischen die Nutzer-Wegpunkte ein. */
+function withVias(route: TrackPoint[], locations: LatLon[], vias: LatLon[]): RouteLocation[] {
+  return orderAlongRoute<RouteLocation>(
+    route,
+    locations.map((l) => ({ ...l })),
+    vias.map((v) => ({ ...v, through: true })),
+  );
+}
 
 /** BRouter: Kosten je Höhenmeter (plus Steilheits-Variante). */
 function brouterSweep(steep: number) {
@@ -74,8 +89,9 @@ function brouterSweep(steep: number) {
 export async function planRoutes(req: PlanRequest, cb: PlanCallbacks, signal: AbortSignal): Promise<void> {
   const { locations, rider, prefs } = req;
   const bSweep = req.useBRouter ? brouterSweep(prefs.steepThreshold) : [];
-  const detourCount = locations.length === 2 ? DETOUR_CLIMBS * 2 : 0;
-  let total = VALHALLA_SWEEP.length + detourCount + bSweep.length;
+  const detourCount = DETOUR_CLIMBS * DETOUR_OFFSETS.length * 2;
+  const corridorCount = locations.length === 2 ? CORRIDORS.length * 2 : 0;
+  let total = VALHALLA_SWEEP.length + detourCount + corridorCount + bSweep.length;
   let done = 0;
   let failures = 0;
   let direct: RouteCandidate | null = null;
@@ -84,15 +100,18 @@ export async function planRoutes(req: PlanRequest, cb: PlanCallbacks, signal: Ab
     useHills: number,
     useRoads: number | undefined,
     label: string,
-    locs: RouteLocation[] = locations,
+    vias: LatLon[] = [],
+    reference?: TrackPoint[],
   ): Promise<RouteCandidate | null> => {
     cb.onProgress(done, total, label);
     let result: RouteCandidate | null = null;
     try {
+      const locs = vias.length && reference ? withVias(reference, locations, vias) : locations;
       const raw = await valhallaRoute(locs, { useHills, useRoads, sport: rider.sport }, signal);
       const c = makeCandidate('valhalla', label, raw.points, rider, prefs.steepThreshold, {
         encodedShape: raw.encodedShape,
-        useHills: useRoads === undefined && locs === locations ? useHills : undefined,
+        useHills: useRoads === undefined && vias.length === 0 ? useHills : undefined,
+        vias: vias.length ? vias : undefined,
       });
       cb.onCandidate(c);
       result = c;
@@ -110,25 +129,34 @@ export async function planRoutes(req: PlanRequest, cb: PlanCallbacks, signal: Ab
     if (s.useHills === 1 && s.useRoads === undefined) direct = c;
   }
 
-  // Umgehungssuche: an den größten Anstiegen der direkten Route seitlich vorbei
-  if (detourCount > 0) {
-    const climbs = direct ? findClimbs(direct.points).slice(0, DETOUR_CLIMBS) : [];
-    total -= detourCount - climbs.length * 2;
-    const offset = Math.min(8000, Math.max(2500, (direct?.distance ?? 0) * 0.06));
-    for (const [ci, climb] of climbs.entries()) {
-      const [left, right] = detourPoints(direct!.points, climb, offset);
+  // Umgehungssuche: an den größten Anstiegen der direkten Route in mehreren Abständen vorbei
+  const climbs = direct ? findClimbs(direct.points).slice(0, DETOUR_CLIMBS) : [];
+  total -= detourCount - climbs.length * DETOUR_OFFSETS.length * 2;
+  for (const [ci, climb] of climbs.entries()) {
+    for (const f of DETOUR_OFFSETS) {
+      const off = offsetFor(direct!.distance, f);
+      const [left, right] = detourPoints(direct!.points, climb, off);
       for (const [side, via] of [
         ['links', left],
         ['rechts', right],
       ] as const) {
-        await runValhalla(0.25, undefined, `Umgehung Anstieg ${ci + 1} (${Math.round(climb.gain)} Hm) ${side}`, [
-          locations[0],
-          { ...via, through: true },
-          locations[1],
-        ]);
+        await runValhalla(
+          0.25,
+          undefined,
+          `Umgehung Anstieg ${ci + 1} (${Math.round(climb.gain)} Hm) ${side}, ${Math.round(off / 1000)} km`,
+          [via],
+          direct!.points,
+        );
       }
     }
   }
+
+  // Korridore links/rechts der Luftlinie – findet ganz andere Täler
+  if (corridorCount > 0 && direct) {
+    for (const c of corridorPoints(locations[0], locations[1], CORRIDORS)) {
+      await runValhalla(0.25, undefined, c.label, [c.via], direct.points);
+    }
+  } else total -= corridorCount;
 
   let bFail = 0;
   for (const s of bSweep) {
@@ -193,4 +221,58 @@ export async function refineForBudget(
       return;
     }
   }
+}
+
+/**
+ * Lokale Verbesserung um die aktuell gewählte Route: Ihre größten
+ * verbliebenen Anstiege werden in neuen Abständen umgangen; bisherige
+ * Durchgangspunkte der Route bleiben erhalten (Umgehungen kombinieren sich).
+ * Bereits probierte Punkte (`tried`) werden übersprungen.
+ */
+export async function refineAround(
+  best: RouteCandidate,
+  req: Omit<PlanRequest, 'useBRouter'>,
+  tried: Set<string>,
+  cb: Pick<PlanCallbacks, 'onCandidate' | 'onProgress'>,
+  signal: AbortSignal,
+  maxRequests = 4,
+): Promise<number> {
+  const climbs = findClimbs(best.points).slice(0, 3);
+  const jobs: { via: LatLon; label: string }[] = [];
+  // Erst alle Anstiege im kleinen Abstand, dann weiter draußen
+  for (const f of [0.04, 0.08, 0.14]) {
+    for (const climb of climbs) {
+      const off = offsetFor(best.distance, f);
+      const [left, right] = detourPoints(best.points, climb, off);
+      for (const [side, via] of [
+        ['links', left],
+        ['rechts', right],
+      ] as const) {
+        const key = viaKey(via);
+        if (tried.has(key)) continue;
+        jobs.push({ via, label: `Verfeinert: ${Math.round(climb.gain)}-Hm-Anstieg ${side} umfahren (${Math.round(off / 1000)} km)` });
+        tried.add(key);
+      }
+    }
+  }
+  const pick = jobs.slice(0, maxRequests);
+  let n = 0;
+  for (const job of pick) {
+    cb.onProgress(n, pick.length, job.label);
+    const vias = [...(best.vias ?? []), job.via];
+    try {
+      const locs = withVias(best.points, req.locations, vias);
+      const raw = await valhallaRoute(locs, { useHills: 0.25, sport: req.rider.sport }, signal);
+      cb.onCandidate(
+        makeCandidate('valhalla', job.label, raw.points, req.rider, req.prefs.steepThreshold, {
+          encodedShape: raw.encodedShape,
+          vias,
+        }),
+      );
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+    }
+    n++;
+  }
+  return n;
 }
