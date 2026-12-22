@@ -38,7 +38,12 @@ export async function valhallaRoute(
   signal?: AbortSignal,
 ): Promise<RawRoute> {
   const body = {
-    locations: locations.map((l) => ({ lat: l.lat, lon: l.lon, type: l.through ? 'through' : 'break' })),
+    locations: locations.map((l) =>
+      l.through
+        ? // Hilfspunkte nur an echten Straßen einrasten (keine Wald-/Feldweg-Sackgassen)
+          { lat: l.lat, lon: l.lon, type: 'through', search_filter: { min_road_class: 'residential' } }
+        : { lat: l.lat, lon: l.lon, type: 'break' },
+    ),
     costing: 'bicycle',
     costing_options: {
       bicycle: {

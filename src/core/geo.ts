@@ -170,3 +170,71 @@ export function routeDeviation(a: TrackPoint[], b: TrackPoint[], samples = 40): 
   }
   return sum / (samples + 1);
 }
+
+/**
+ * Entfernt Stichwege und Schleifen: Kommt der Track nach mindestens
+ * `minLoop` Metern wieder bis auf `maxGap` Meter an eine frühere Stelle
+ * zurück, wird das Stück dazwischen herausgeschnitten. So etwas entsteht,
+ * wenn ein Durchgangspunkt in einer Sackgasse einrastet. Abschnitte, die
+ * einen geschützten Punkt (Nutzer-Zwischenziel) enthalten, bleiben erhalten.
+ */
+export function removeSpurs(
+  points: TrackPoint[],
+  protectedPts: LatLon[] = [],
+  maxGap = 15,
+  minLoop = 400,
+): { points: TrackPoint[]; removed: number } {
+  if (points.length < 3) return { points, removed: 0 };
+  const cell = maxGap / 111195; // Rastergröße in Grad (Breite)
+  const kLon = Math.cos(rad(points[0].lat));
+  const key = (p: LatLon, dx = 0, dy = 0) =>
+    `${Math.floor(p.lat / cell) + dy},${Math.floor((p.lon * kLon) / cell) + dx}`;
+  const grid = new Map<string, number[]>(); // Zelle → Original-Indizes
+  const posOf = new Int32Array(points.length).fill(-1); // Original-Index → Position im Ergebnis
+  const out: number[] = []; // Original-Indizes des Ergebnisses
+  let cut = false;
+
+  const isProtected = (from: number) => {
+    for (let q = from; q < out.length; q++) {
+      const p = points[out[q]];
+      if (protectedPts.some((w) => haversine(w, p) < 60)) return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    let hit = -1;
+    for (let dy = -1; dy <= 1 && hit < 0; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const j of grid.get(key(p, dx, dy)) ?? []) {
+          const pos = posOf[j];
+          if (pos < 0) continue;
+          if (p.d - points[j].d >= minLoop && haversine(points[j], p) <= maxGap && (hit < 0 || pos < hit)) hit = pos;
+        }
+      }
+    }
+    if (hit >= 0 && !isProtected(hit + 1)) {
+      cut = true;
+      for (let q = hit + 1; q < out.length; q++) posOf[out[q]] = -1;
+      out.length = hit + 1;
+      continue; // p liegt (fast) auf points[out[hit]]
+    }
+    posOf[i] = out.length;
+    out.push(i);
+    const k = key(p);
+    const list = grid.get(k);
+    if (list) list.push(i);
+    else grid.set(k, [i]);
+  }
+  if (!cut) return { points, removed: 0 };
+  // Distanzen neu aufbauen
+  const res: TrackPoint[] = [];
+  for (const idx of out) {
+    const p = points[idx];
+    const d = res.length ? res[res.length - 1].d + haversine(res[res.length - 1], p) : 0;
+    res.push({ ...p, d });
+  }
+  const removed = points[points.length - 1].d - res[res.length - 1].d;
+  return { points: res, removed };
+}

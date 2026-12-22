@@ -4,6 +4,7 @@ import { refineUseHills } from '../core/optimize';
 import { estimateDuration } from '../core/timeModel';
 import type { Breakdown, LatLon, OptimizePrefs, RouteCandidate, Rider, TrackPoint } from '../core/types';
 import { brouterRoute } from './brouter';
+import { encodePolyline, removeSpurs } from '../core/geo';
 import { valhallaHeights, valhallaRoute, type RouteLocation } from './valhalla';
 
 export interface PlanRequest {
@@ -62,6 +63,20 @@ const CORRIDORS = [0.12, 0.25];
 
 const offsetFor = (routeLen: number, f: number) => Math.min(15000, Math.max(2000, routeLen * f));
 
+/**
+ * Valhalla-Ergebnis einer Route mit Hilfspunkten bereinigen: Stichwege und
+ * Schleifen, die nur durch den Hilfspunkt entstehen, werden entfernt.
+ */
+function cleanViaRoute(
+  raw: { points: TrackPoint[]; encodedShape: string },
+  userLocations: LatLon[],
+  label: string,
+): { points: TrackPoint[]; encodedShape: string; label: string } {
+  const { points, removed } = removeSpurs(raw.points, userLocations);
+  if (removed === 0) return { ...raw, label };
+  return { points, encodedShape: encodePolyline(points, 6), label: `${label} (Stichweg entfernt)` };
+}
+
 /** Fügt Durchgangspunkte an der passenden Stelle zwischen die Nutzer-Wegpunkte ein. */
 function withVias(route: TrackPoint[], locations: LatLon[], vias: LatLon[]): RouteLocation[] {
   return orderAlongRoute<RouteLocation>(
@@ -107,8 +122,9 @@ export async function planRoutes(req: PlanRequest, cb: PlanCallbacks, signal: Ab
     let result: RouteCandidate | null = null;
     try {
       const locs = vias.length && reference ? withVias(reference, locations, vias) : locations;
-      const raw = await valhallaRoute(locs, { useHills, useRoads, sport: rider.sport }, signal);
-      const c = makeCandidate('valhalla', label, raw.points, rider, prefs.steepThreshold, {
+      const res = await valhallaRoute(locs, { useHills, useRoads, sport: rider.sport }, signal);
+      const raw = vias.length ? cleanViaRoute(res, locations, label) : { ...res, label };
+      const c = makeCandidate('valhalla', raw.label, raw.points, rider, prefs.steepThreshold, {
         encodedShape: raw.encodedShape,
         useHills: useRoads === undefined && vias.length === 0 ? useHills : undefined,
         vias: vias.length ? vias : undefined,
@@ -262,9 +278,13 @@ export async function refineAround(
     const vias = [...(best.vias ?? []), job.via];
     try {
       const locs = withVias(best.points, req.locations, vias);
-      const raw = await valhallaRoute(locs, { useHills: 0.25, sport: req.rider.sport }, signal);
+      const raw = cleanViaRoute(
+        await valhallaRoute(locs, { useHills: 0.25, sport: req.rider.sport }, signal),
+        req.locations,
+        job.label,
+      );
       cb.onCandidate(
-        makeCandidate('valhalla', job.label, raw.points, req.rider, req.prefs.steepThreshold, {
+        makeCandidate('valhalla', raw.label, raw.points, req.rider, req.prefs.steepThreshold, {
           encodedShape: raw.encodedShape,
           vias,
         }),

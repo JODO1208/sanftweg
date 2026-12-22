@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { corridorPoints, detourPoints, findClimbs, orderAlongRoute, viaKey } from './detours';
 import { ascentDescent, analyzeElevation, buildProfile, movingAverage } from './elevation';
-import { cumulative, decodePolyline, encodePolyline, fillGaps, haversine, pointAtDistance } from './geo';
+import { cumulative, decodePolyline, removeSpurs, encodePolyline, fillGaps, haversine, pointAtDistance } from './geo';
 import { escapeXml, gpxFilename, toGpx } from './gpx';
 import { balanceSegments, balanceToWeight, dedupe, paretoFront, refineUseHills, selectRoute } from './optimize';
 import { BIKES, estimateDuration, speedFor } from './timeModel';
@@ -336,5 +336,47 @@ describe('Korridore und Durchgangspunkte', () => {
   it('viaKey fasst nahe Punkte zusammen', () => {
     expect(viaKey({ lat: 48.8001, lon: 9.1701 })).toBe(viaKey({ lat: 48.8003, lon: 9.1703 }));
     expect(viaKey({ lat: 48.8, lon: 9.17 })).not.toBe(viaKey({ lat: 48.82, lon: 9.17 }));
+  });
+});
+
+describe('Stichwege', () => {
+  /** Baut einen Track aus Wegpunkten (lat/lon-Offsets in Metern), alle 20 m ein Punkt. */
+  function path(legs: [number, number][]): TrackPoint[] {
+    const pts: { lat: number; lon: number }[] = [];
+    let x = 0;
+    let y = 0;
+    const k = Math.cos((48.8 * Math.PI) / 180);
+    const at = () => ({ lat: 48.8 + y / 111195, lon: 9.17 + x / (111195 * k) });
+    pts.push(at());
+    for (const [dx, dy] of legs) {
+      const n = Math.max(1, Math.round(Math.hypot(dx, dy) / 20));
+      for (let i = 0; i < n; i++) {
+        x += dx / n;
+        y += dy / n;
+        pts.push(at());
+      }
+    }
+    const d = cumulative(pts);
+    return pts.map((p, i) => ({ ...p, ele: 0, d: d[i] }));
+  }
+
+  it('schneidet einen Stichweg (hin und zurück) heraus', () => {
+    const t = path([[0, 2000], [500, 0], [-500, 0], [0, 2000]]);
+    const r = removeSpurs(t);
+    expect(r.removed).toBeCloseTo(1000, -1);
+    expect(r.points[r.points.length - 1].d).toBeCloseTo(4000, -1);
+  });
+
+  it('lässt Serpentinen und normale Routen in Ruhe', () => {
+    const hairpin = path([[0, 300], [25, 0], [0, -300], [25, 0], [0, 300]]);
+    expect(removeSpurs(hairpin).removed).toBe(0);
+    const straight = path([[0, 3000]]);
+    expect(removeSpurs(straight).points).toBe(straight);
+  });
+
+  it('behält Stichwege zu einem geschützten Zwischenziel', () => {
+    const t = path([[0, 2000], [500, 0], [-500, 0], [0, 2000]]);
+    const spurEnd = t.find((p) => p.d >= 2499)!;
+    expect(removeSpurs(t, [spurEnd]).removed).toBe(0);
   });
 });
